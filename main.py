@@ -1,944 +1,394 @@
-import pygame
+import math
+from array import array
+from pathlib import Path
 from datetime import datetime
-import serial
+import pygame
 
+try:
+    import serial
+except ImportError:
+    serial = None
 
+# CSV: ID,x,y,heading (meters, meters, clockwise degrees from +Y)
+SERIAL_PORT = 'COM10'  # Change to /dev/ttyUSB0 if needed
+BAUDRATE = 115200
+MAX_DISTANCE = 20.0
+MAP_RANGE = 20.0  # Maximum displayed distance from own vehicle: 2 m
+MY_HEADING = 0.0
+HEADING_STEP = 10.0  # Degrees per key press
+TEST_HEADING_OVERRIDE = False  # True after left/right key is pressed
+
+# Prototype warning settings (center-to-center distance, meters).
+WARNING_DISTANCE = 5.0
+WARNING_RELEASE_DISTANCE = 5.5
+YELLOW_WARNING_DISTANCE = 10.0
+YELLOW_FLASH_INTERVAL_MS = 500
+RED_FLASH_INTERVAL_MS = 200
+ICON_SCALE = 1.5  # Previously 1.1
+BUZZER_FREQUENCY = 1000
+BUZZER_VOLUME = 0.35
+
+pygame.mixer.pre_init(44100, -16, 1, 512)
 pygame.init()
 
-# =========================================================
-# Serial Communication Configuration
-# =========================================================
+def create_buzzer():
+    try:
+        if pygame.mixer.get_init() is None:
+            pygame.mixer.init(44100, -16, 1, 512)
+        rate, fmt, channels = pygame.mixer.get_init()
+        if fmt != -16:
+            raise RuntimeError('16-bit audio required')
+        samples = array('h')
+        for i in range(int(rate * 0.25)):
+            fade = min(1.0, i / (rate * 0.01), (rate * 0.25 - i) / (rate * 0.01))
+            sample = int(32767 * BUZZER_VOLUME * fade * math.sin(2 * math.pi * BUZZER_FREQUENCY * i / rate))
+            samples.extend([sample] * channels)
+        return pygame.mixer.Sound(buffer=samples.tobytes())
+    except (pygame.error, RuntimeError) as exc:
+        print(f'Audio unavailable: {exc}')
+        return None
 
-# ser = serial.Serial(
-#     "/dev/ttyACM0",
-#     baudrate=115200,
-#     timeout=0.05
-# )
-
-# =========================================================
-# 画面設定
-# =========================================================
+buzzer = create_buzzer()
+warning_active = False
+warning_started = 0
+last_beep = None
 
 screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
-pygame.display.set_caption("UWB Swarm System Monitor")
+pygame.display.set_caption('UWB Fullscreen Position Map')
 pygame.mouse.set_visible(False)
-
 WIDTH, HEIGHT = screen.get_size()
-
 clock = pygame.time.Clock()
 
-
-# =========================================================
-# 色
-# =========================================================
-
-BG = (4, 17, 20)
-PANEL_BG = (6, 25, 28)
-
-GREEN = (0, 255, 180)
-GREEN_DARK = (0, 110, 90)
-
-YELLOW = (255, 215, 0)
-RED = (255, 70, 70)
-
-WHITE = (230, 245, 245)
-GRAY = (130, 170, 170)
-
-GRID = (10, 55, 58)
-
-
-# =========================================================
-# フォント
-# =========================================================
+BG = (255, 255, 255)
+PANEL_BG = (245, 245, 245)
+GREEN = (0, 130, 70)
+GREEN_DARK = (100, 100, 100)
+YELLOW = (180, 120, 0)
+RED = (200, 0, 0)
+WHITE = (0, 0, 0)
+GRAY = (80, 80, 80)
+GRID = (210, 210, 210)
 
 font_big = pygame.font.SysFont(None, 34)
 font_mid = pygame.font.SysFont(None, 26)
 font_small = pygame.font.SysFont(None, 20)
 font_tiny = pygame.font.SysFont(None, 17)
 
-
-# =========================================================
-# レイアウト
-# =========================================================
-
 LEFT_WIDTH = int(WIDTH * 0.65)
-
 RIGHT_X = LEFT_WIDTH
 RIGHT_WIDTH = WIDTH - LEFT_WIDTH
+RADAR_CENTER = (LEFT_WIDTH // 2, HEIGHT // 2 + 25)
+RADAR_RADIUS = int(min(LEFT_WIDTH, HEIGHT) * 0.36)
 
-RADAR_CENTER = (
-    LEFT_WIDTH // 2,
-    HEIGHT // 2 + 25
-)
-
-RADAR_RADIUS = int(
-    min(LEFT_WIDTH, HEIGHT) * 0.36
-)
-
-MAX_DISTANCE = 15.0
-
-
-# =========================================================
-# 自車 Heading
-# =========================================================
-
-MY_HEADING = 30.0
-
-
-# =========================================================
-# 車両データ
-# =========================================================
-
-vehicles = [
-     {
-        "id":"0",
-        "distance": 0.0,
-        "heading": 0.0
-     },
-#    {
-#       "id": "A",
-#        "distance": 12.5,
-#        "heading": 80.0
-#    },
-#    {
-#        "id": "B",
-#        "distance": 8.1,
-#        "heading": 200.0
-#    },
-    {
-        "id": "C",
-        "distance": 4.2,
-        "heading": 310.0
-    }
-]
-
-
-# =========================================================
-# 車両画像読み込み
-# =========================================================
-
-car_images = {
-
-    "0": pygame.image.load(
-    "assets/green_forklift.jpg"
-    ).convert_alpha(),
-
-    "A": pygame.image.load(
-        "assets/redforklift2.jpg"
-     ).convert_alpha(),
-
-     "B": pygame.image.load(
-        "assets/blueforklift2.jpg"
-     ).convert_alpha(),
-
-     "C": pygame.image.load(
-         "assets/yellowforklift2.jpg"
-     ).convert_alpha()
+# CSV coordinates are absolute positions in a shared world coordinate system.
+vehicles = {
+    '1': {'id': '0', 'x': 0.0, 'y': 0.0, 'heading': MY_HEADING},
+    '2': {'id': 'A', 'x': 12.0, 'y': 5.0, 'heading': 90.0},
+    '3': {'id': 'B', 'x': -8.0, 'y': 10.0, 'heading': 200.0}
 }
 
-
-# =========================================================
-# 白背景を透明化
-# =========================================================
-
-def remove_white_background(image):
-
-    image = image.copy()
-    image.lock()
-
-    for x in range(image.get_width()):
-        for y in range(image.get_height()):
-
-            r, g, b, a = image.get_at((x, y))
-
-            if r > 245 and g > 245 and b > 245:
-                image.set_at(
-                    (x, y),
-                    (255, 255, 255, 0)
-                )
-
-    image.unlock()
-
-    return image
+# Existing forklift images are optional; missing images get a simple symbol.
+image_paths = {
+    '1': 'assets/green_forklift.jpg',
+    '2': 'assets/redforklift2.jpg',
+    '3': 'assets/blueforklift2.jpg'
+}
+images = {}
+for vid, name in image_paths.items():
+    path = Path(__file__).resolve().parent / name
+    if path.exists():
+        img = pygame.image.load(str(path)).convert_alpha()
+        img = pygame.transform.smoothscale(img, (32, 52))
+        # White background -> transparent
+        img.lock()
+        for xx in range(img.get_width()):
+            for yy in range(img.get_height()):
+                r, g, b, a = img.get_at((xx, yy))
+                if min(r, g, b) > 245:
+                    img.set_at((xx, yy), (255, 255, 255, 0))
+        img.unlock()
+        images[vid] = img
 
 
-# =========================================================
-# 画像前処理
-# ここで一度だけ縮小
-# =========================================================
-
-for key in car_images:
-
-    car_images[key] = remove_white_background(
-        car_images[key]
-    )
-
-    car_images[key] = pygame.transform.scale(
-        car_images[key],
-        (42, 70)
-    )
+def draw_text(text, font, color, x, y):
+    screen.blit(font.render(str(text), True, color), (int(x), int(y)))
 
 
-# =========================================================
-# 回転画像を事前生成
-# 5度刻み
-# =========================================================
+def relative_xy(vehicle):
+    own = vehicles['1']
+    return vehicle['x'] - own['x'], vehicle['y'] - own['y']
 
-rotated_car_images = {}
-
-for vehicle_id, image in car_images.items():
-
-    rotated_car_images[vehicle_id] = {}
-
-    for angle in range(0, 360, 5):
-
-        rotated_car_images[vehicle_id][angle] = (
-            pygame.transform.rotate(
-                image,
-                -angle
-            )
-        )
+def vehicle_frame_xy(vehicle):
+    """World offset rotated into own heading frame (+Y is forward)."""
+    dx, dy = relative_xy(vehicle)
+    theta = math.radians(MY_HEADING)
+    return (dx * math.cos(theta) - dy * math.sin(theta),
+            dx * math.sin(theta) + dy * math.cos(theta))
 
 
-# =========================================================
-# 距離 → ピクセル変換
-# =========================================================
-
-def distance_to_pixel(distance):
-
-    return int(
-        distance
-        / MAX_DISTANCE
-        * RADAR_RADIUS
-    )
+def distance(vehicle):
+    dx, dy = relative_xy(vehicle)
+    return math.hypot(dx, dy)
 
 
-# =========================================================
-# 危険判定
-# =========================================================
+def status_color(d):
+    return RED if d <= WARNING_DISTANCE else YELLOW if d <= 10.0 else GREEN
 
-def get_status(distance):
 
-    if distance < 5.0:
-        return "DANGER"
-
-    elif distance < 10.0:
-        return "CAUTION"
-
+def draw_forklift(vid, pos, heading, size=1.0):
+    # pygame.transform.rotate positive angles are CCW on screen.
+    # Source vehicle image is assumed to face upward.
+    if vid in images:
+        img = images[vid]
+        if size != 1.0:
+            img = pygame.transform.smoothscale(img, (max(1, int(img.get_width()*size)), max(1, int(img.get_height()*size))))
+        img = pygame.transform.rotate(img, -heading)
+        screen.blit(img, img.get_rect(center=(int(pos[0]), int(pos[1]))))
     else:
-        return "NORMAL"
+        # Arrow facing up at 0 deg; clockwise heading.
+        points = [(0, -20*size), (-12*size, 15*size), (0, 9*size), (12*size, 15*size)]
+        theta = math.radians(heading)
+        transformed = [(int(pos[0] + px*math.cos(theta) - py*math.sin(theta)),
+                        int(pos[1] + px*math.sin(theta) + py*math.cos(theta))) for px, py in points]
+        pygame.draw.polygon(screen, GREEN if vid == '1' else WHITE, transformed)
 
-
-# =========================================================
-# 危険度に応じた色
-# =========================================================
-
-def get_status_color(status):
-
-    if status == "NORMAL":
-        return GREEN
-
-    if status == "CAUTION":
-        return YELLOW
-
-    if status == "DANGER":
-        return RED
-
-    return WHITE
-
-
-# =========================================================
-# 相対Heading
-# =========================================================
-
-def relative_heading(
-    my_heading,
-    other_heading
-):
-
-    return (
-        other_heading
-        - my_heading
-        + 180
-    ) % 360 - 180
-
-
-# =========================================================
-# 相対方向の文字
-# =========================================================
-
-def relative_direction(angle):
-
-    if -22.5 <= angle < 22.5:
-        return "SAME"
-
-    elif 22.5 <= angle < 67.5:
-        return "RIGHT 45"
-
-    elif 67.5 <= angle < 112.5:
-        return "RIGHT"
-
-    elif 112.5 <= angle < 157.5:
-        return "BACK RIGHT"
-
-    elif angle >= 157.5 or angle < -157.5:
-        return "OPPOSITE"
-
-    elif -157.5 <= angle < -112.5:
-        return "BACK LEFT"
-
-    elif -112.5 <= angle < -67.5:
-        return "LEFT"
-
-    elif -67.5 <= angle < -22.5:
-        return "LEFT 45"
-
-    return ""
-
-
-# =========================================================
-# Vehicle検索
-# =========================================================
-
-def get_vehicle(vehicle_id):
-
-    for vehicle in vehicles:
-
-        if vehicle["id"] == vehicle_id:
-            return vehicle
-
-    return None
-
-
-# =========================================================
-# テキスト描画
-# =========================================================
-
-def draw_text(
-    text,
-    font,
-    color,
-    x,
-    y
-):
-
-    surface = font.render(
-        str(text),
-        True,
-        color
-    )
-
-    screen.blit(
-        surface,
-        (x, y)
-    )
-
-
-# =========================================================
-# パネル描画
-# =========================================================
-
-def draw_panel(
-    rect,
-    border_color=GREEN_DARK
-):
-
-    pygame.draw.rect(
-        screen,
-        PANEL_BG,
-        rect,
-        border_radius=8
-    )
-
-    pygame.draw.rect(
-        screen,
-        border_color,
-        rect,
-        2,
-        border_radius=8
-    )
-
-
-# =========================================================
-# 背景グリッド
-# =========================================================
-
-def draw_grid():
-
-    step = 40
-
-    for x in range(
-        15,
-        LEFT_WIDTH,
-        step
-    ):
-
-        pygame.draw.line(
-            screen,
-            GRID,
-            (x, 70),
-            (x, HEIGHT),
-            1
-        )
-
-    for y in range(
-        65,
-        HEIGHT,
-        step
-    ):
-
-        pygame.draw.line(
-            screen,
-            GRID,
-            (0, y),
-            (LEFT_WIDTH, y),
-            1
-        )
-
-
-# =========================================================
-# 車両画像表示
-# =========================================================
-
-def draw_car_image(
-    vehicle_id,
-    center,
-    angle
-):
-
-    # 5度単位に丸める
-    display_angle = int(
-        round(angle / 5.0) * 5
-    )
-
-    display_angle %= 360
-
-    rotated = rotated_car_images[
-        vehicle_id
-    ][display_angle]
-
-    rect = rotated.get_rect(
-        center=center
-    )
-
-    screen.blit(
-        rotated,
-        rect
-    )
-
-
-# =========================================================
-# ヘッダー
-# =========================================================
 
 def draw_header():
+    draw_text('FORKLIFT SWARM MONITOR', font_big, WHITE, 20, 12)
+    draw_text('PROXIMITY WARNING SYSTEM', font_small, GRAY, 20, 45)
+    draw_text(datetime.now().strftime('%H:%M:%S'), font_small, WHITE, WIDTH-95, 20)
 
-    draw_text(
-        "FORKLIFT SWARM MONITOR",
-        font_big,
-        WHITE,
-        20,
-        12
-    )
-
-    draw_text(
-        "PROXIMITY WARNING SYSTEM",
-        font_small,
-        GRAY,
-        20,
-        45
-    )
-
-    now = datetime.now()
-
-    time_text = now.strftime(
-        "%H:%M:%S"
-    )
-
-    draw_text(
-        time_text,
-        font_small,
-        WHITE,
-        WIDTH - 90,
-        20
-    )
-
-    draw_text(
-        f"YOU Heading: {MY_HEADING:.0f} deg",
-        font_small,
-        GREEN,
-        RIGHT_X + 12,
-        50
-    )
-
-
-# =========================================================
-# 左側レーダー
-# =========================================================
 
 def draw_radar():
-
     cx, cy = RADAR_CENTER
+    pygame.draw.line(screen, GRAY, (cx-RADAR_RADIUS, cy), (cx+RADAR_RADIUS, cy), 1)
+    pygame.draw.line(screen, GRAY, (cx, cy-RADAR_RADIUS), (cx, cy+RADAR_RADIUS), 1)
+    for vid, v in vehicles.items():
+        if vid == '1':
+            continue
+        d = distance(v)
+        radius = round(d/MAX_DISTANCE*RADAR_RADIUS)
+        if radius > RADAR_RADIUS:
+            continue
+        color = status_color(d)
+        pygame.draw.circle(screen, color, (cx, cy), max(1, radius), 3)
+        draw_text(f'{vid}  {d:.1f} m', font_mid, color, cx+radius-25, cy-18)
+    draw_forklift('0', RADAR_CENTER, MY_HEADING, 1.2)
+    draw_text('YOU', font_mid, WHITE, cx-17, cy+43)
 
-    # 十字線
-    pygame.draw.line(
-        screen,
-        GRAY,
-        (
-            cx - RADAR_RADIUS,
-            cy
-        ),
-        (
-            cx + RADAR_RADIUS,
-            cy
-        ),
-        1
-    )
 
-    pygame.draw.line(
-        screen,
-        GRAY,
-        (
-            cx,
-            cy - RADAR_RADIUS
-        ),
-        (
-            cx,
-            cy + RADAR_RADIUS
-        ),
-        1
-    )
+def draw_map(flash_on=False):
+    # Full-screen heading-up map: own vehicle fixed at center, always pointing up.
+    panel = pygame.Rect(18, 78, WIDTH-36, HEIGHT-96)
+    panel_color = PANEL_BG
 
-    # 各vehicleまでの距離円
-    for vehicle in vehicles:
+    if flash_on == 'red':
+        panel_color = (255, 60, 60)
+    elif flash_on == 'yellow':
+        panel_color = (255, 220, 60)
 
-        if vehicle["id"] == "0":
+    pygame.draw.rect(screen, panel_color, panel, border_radius=8)
+    pygame.draw.rect(screen, GREEN_DARK, panel, 2, border_radius=8)
+    draw_text('POSITION MAP  |  YOU = (0, 0)', font_mid, WHITE, panel.x+16, panel.y+10)
+    draw_text(f'FORWARD: up   YOU heading: {MY_HEADING:.0f} deg  |  LEFT/RIGHT: +/-10 deg  |  R: reset', font_small, GRAY, panel.x+16, panel.y+39)
+
+    map_rect = pygame.Rect(panel.x+18, panel.y+68, panel.width-36, panel.height-88)
+    map_color = BG
+
+    if flash_on == 'red':
+        map_color = (255, 80, 80)
+    elif flash_on == 'yellow':
+        map_color = (255, 230, 80)
+
+    pygame.draw.rect(screen, map_color, map_rect)
+    center = map_rect.center
+    margin = 50
+    scale = min((map_rect.width/2-margin)/MAP_RANGE,
+                (map_rect.height/2-margin)/MAP_RANGE)
+
+    for i in range(-4, 5):
+        m = i * 5.0
+        px = round(center[0] + m * scale)
+        py = round(center[1] - m * scale)
+
+        pygame.draw.line(screen, GRID,
+                         (px, map_rect.top),
+                         (px, map_rect.bottom))
+
+        pygame.draw.line(screen, GRID,
+                         (map_rect.left, py),
+                         (map_rect.right, py))
+
+
+    # Colored reference circles
+    for radius_m, circle_color in [
+        (5.0, (255, 0, 0)),
+        (10.0, (255, 200, 0)),
+        (15.0, (0, 160, 0)),
+        (20.0, (0, 160, 0))
+    ]:
+        radius_px = round(radius_m * scale)
+
+        pygame.draw.circle(screen, circle_color,
+                           center, radius_px, 4)
+
+        draw_text(f'{radius_m:g} m',
+                  font_tiny, circle_color,
+                  center[0] + radius_px + 5,
+                  center[1] - 22)
+
+    pygame.draw.line(screen, GRAY, (map_rect.left, center[1]), (map_rect.right, center[1]), 2)
+    pygame.draw.line(screen, GRAY, (center[0], map_rect.top), (center[0], map_rect.bottom), 2)
+
+    draw_text('RIGHT', font_small, GREEN, map_rect.right-68, center[1]-24)
+    draw_text('FORWARD', font_small, GREEN, center[0]+12, map_rect.top+6)
+
+    old_clip = screen.get_clip()
+    screen.set_clip(map_rect)
+
+    for vid, v in vehicles.items():
+        x, y = vehicle_frame_xy(v)
+
+        if math.hypot(x, y) > MAX_DISTANCE and vid != "1":
             continue
 
-        status = get_status(
-            vehicle["distance"]
-        )
+        px, py = center[0]+x*scale, center[1]-y*scale
 
-        color = get_status_color(
-            status
-        )
-
-        radius = distance_to_pixel(
-            vehicle["distance"]
-        )
-
-        pygame.draw.circle(
-            screen,
-            color,
-            RADAR_CENTER,
-            radius,
-            3
-        )
-
-        label_x = (
-            cx
-            + radius
-            - 25
-        )
-
-        label_y = (
-            cy
-            - 18
-        )
-
-        draw_text(
-            vehicle["id"],
-            font_mid,
-            color,
-            label_x,
-            label_y
-        )
-
-        draw_text(
-            f"{vehicle["distance"]:.1f} m",
-            font_mid,
-            color,
-            label_x + 35,
-            label_y
-        )
-
-    # YOU
-    # pygame.draw.circle(
-    #     screen,
-    #     GREEN,
-    #     RADAR_CENTER,
-    #     5
-    # )
-
-    draw_car_image("0", RADAR_CENTER, 0)
-
-    draw_text(
-        "YOU",
-        font_mid,
-        WHITE,
-        cx - 17,
-        cy + 40
-    )
-
-
-# =========================================================
-# 右側 Vehicle List
-# =========================================================
-
-def draw_vehicle_list():
-
-    x = RIGHT_X + 12
-
-    panel_width = (
-        RIGHT_WIDTH - 24
-    )
-
-    draw_text(
-        "VEHICLES",
-        font_mid,
-        WHITE,
-        x,
-        80
-    )
-
-    y = 110
-
-    for vehicle in vehicles:
-
-        if vehicle["id"] == "0":
+        if not map_rect.collidepoint(px, py):
             continue
 
-        status = get_status(
-            vehicle["distance"]
-        )
+        draw_forklift(vid, (px, py), 0.0 if vid == '1' else (v['heading'] - MY_HEADING) % 360, ICON_SCALE)
 
-        color = get_status_color(
-            status
-        )
+        label = 'YOU' if vid == '1' else str(vid)
+        draw_text(label, font_small, GREEN if vid == '1' else status_color(distance(v)), px+29, py+25)
 
-        relative = relative_heading(
-            MY_HEADING,
-            vehicle["heading"]
-        )
-
-        direction = relative_direction(
-            relative
-        )
-
-        rect = pygame.Rect(
-            x,
-            y,
-            panel_width,
-            105
-        )
-
-        draw_panel(
-            rect,
-            color
-        )
-
-        draw_text(
-            f'VEHICLE {vehicle["id"]}',
-            font_mid,
-            color,
-            x + 12,
-            y + 10
-        )
-
-        draw_text(
-            status,
-            font_small,
-            color,
-            x + 125,
-            y + 13
-        )
-
-        draw_text(
-            f'Distance: {vehicle["distance"]:.1f} m',
-            font_small,
-            WHITE,
-            x + 12,
-            y + 42
-        )
-
-        draw_text(
-            f'Relative: {relative:+.0f} deg',
-            font_small,
-            WHITE,
-            x + 12,
-            y + 65
-        )
-
-        draw_text(
-            direction,
-            font_tiny,
-            GRAY,
-            x + 12,
-            y + 85
-        )
-
-        draw_car_image(
-            vehicle["id"],
-            (
-                x
-                + panel_width
-                - 48,
-
-                y
-                + 55
-            ),
-            relative
-        )
-
-        y += 115
+    screen.set_clip(old_clip)
 
 
-# =========================================================
-# 警告パネル
-# =========================================================
-
-def draw_warning():
-
-    dangerous_vehicles = []
-
-    for vehicle in vehicles:
-
-        status = get_status(
-            vehicle["distance"]
-        )
-
-        if status == "DANGER":
-
-            dangerous_vehicles.append(
-                vehicle
-            )
-
-    if len(dangerous_vehicles) == 0:
+def update_csv(line):
+    global MY_HEADING, TEST_HEADING_OVERRIDE
+    fields = [p.strip() for p in line.split(',')]
+    if len(fields) != 4:
         return
-
-    dangerous_vehicle = min(
-        dangerous_vehicles,
-        key=lambda v: v["distance"]
-    )
-
-    x = RIGHT_X + 12
-
-    rect = pygame.Rect(
-        x,
-        465,
-        RIGHT_WIDTH - 24,
-        110
-    )
-
-    draw_panel(
-        rect,
-        RED
-    )
-
-    draw_text(
-        "!! COLLISION RISK",
-        font_mid,
-        RED,
-        x + 12,
-        478
-    )
-
-    draw_text(
-        f'VEHICLE {dangerous_vehicle["id"]}',
-        font_small,
-        WHITE,
-        x + 12,
-        515
-    )
-
-    draw_text(
-        f'Distance: {dangerous_vehicle["distance"]:.1f} m',
-        font_small,
-        WHITE,
-        x + 12,
-        540
-    )
+    vid = fields[0]
+    if not vid:
+        return
+    try:
+        x, y, heading = map(float, fields[1:])
+        if not all(map(math.isfinite, (x, y, heading))):
+            return
+    except ValueError:
+        return
+    if vid not in vehicles:
+        vehicles[vid] = {'id': vid, 'x': 0, 'y': 0, 'heading': 0}
+    vehicles[vid].update(x=x, y=y, heading=heading % 360)
+    if vid == '1' and not TEST_HEADING_OVERRIDE:
+        MY_HEADING = heading % 360
 
 
-# =========================================================
-# UARTバッファをクリア
-# =========================================================
+ser = None
+if serial is not None:
+    try:
+        ser = serial.Serial(SERIAL_PORT, BAUDRATE, timeout=0)
+        ser.reset_input_buffer()
+    except (serial.SerialException, OSError) as exc:
+        print(f'Serial unavailable; showing demo positions: {exc}')
 
-#ser.reset_input_buffer()
+# Demo controls are only enabled when no serial connection exists.
+# Live mode does not use fabricated vehicle coordinates.
+if ser is not None:
+    vehicles.clear()
 
-
-# =========================================================
-# ESP32へSTART送信
-# =========================================================
-
-#ser.write(b"START\n")
-
-
-# =========================================================
-# メインループ
-# =========================================================
-
+serial_buffer = bytearray()
 running = True
-
-
 while running:
-
-    # =====================================================
-    # Serial Communication
-    # =====================================================
-
-    # 一度の描画ループで
-    # UARTデータを大量処理しすぎないようにする
-    serial_count = 0
-
-    # while ser.in_waiting > 0 and serial_count < 10:
-
-    #     try:
-    #         line = (
-    #             ser.readline()
-    #             .decode(
-    #                 "utf-8"
-    #             )
-    #             .strip()
-    #         )
-
-    #         if line:
-
-    #             data = line.split(",")
-
-    #             # 自車Headingのみ
-    #             if len(data) == 1:
-
-    #                 try:
-    #                     MY_HEADING = float(
-    #                         data[0]
-    #                     )
-
-    #                 except ValueError:
-    #                     pass
-
-
-    #             # vehicle情報
-    #             if len(data) == 3:
-
-    #                 vehicle = get_vehicle(
-    #                     data[0]
-    #                 )
-
-    #                 if vehicle is not None:
-
-    #                     try:
-    #                         vehicle["distance"] = float(
-    #                             data[1]
-    #                         )
-
-    #                         vehicle["heading"] = float(
-    #                             data[2]
-    #                         )
-
-    #                     except ValueError:
-    #                         pass
-
-    #     except Exception:
-    #         pass
-
-    #     serial_count += 1
-
-
-    # =====================================================
-    # イベント
-    # =====================================================
+    if ser is not None:
+        serial_buffer.extend(ser.read(min(ser.in_waiting, 4096)))
+        while b'\n' in serial_buffer:
+            raw, _, remaining = serial_buffer.partition(b'\n')
+            serial_buffer = bytearray(remaining)
+            update_csv(raw.decode('utf-8', errors='replace').strip())
+        if len(serial_buffer) > 4096:
+            serial_buffer.clear()
 
     for event in pygame.event.get():
-
         if event.type == pygame.QUIT:
-
             running = False
-
-
-        if event.type == pygame.KEYDOWN:
-
-            # ESC
+        elif event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
-
                 running = False
-
-
-            # ← 自車Heading
             elif event.key == pygame.K_LEFT:
-
-                MY_HEADING -= 10
-                MY_HEADING %= 360
-
-
-            # → 自車Heading
+                TEST_HEADING_OVERRIDE = True
+                MY_HEADING = (MY_HEADING - HEADING_STEP) % 360
             elif event.key == pygame.K_RIGHT:
+                TEST_HEADING_OVERRIDE = True
+                MY_HEADING = (MY_HEADING + HEADING_STEP) % 360
+            elif event.key == pygame.K_r:
+                TEST_HEADING_OVERRIDE = False
+                MY_HEADING = vehicles.get('1', {}).get('heading', 0.0)
+            elif ser is None and event.key in (pygame.K_t, pygame.K_y, pygame.K_n):
 
-                MY_HEADING += 10
-                MY_HEADING %= 360
+                if event.key == pygame.K_t:
+                    test_distance = 3.0
+                elif event.key == pygame.K_y:
+                    test_distance = 8.0
+                else:
+                    test_distance = 18.0
 
+                vehicles['2']['x'] = vehicles['1']['x'] + test_distance
+                vehicles['2']['y'] = vehicles['1']['y']
 
-            # ↑ Vehicle Cを近づける
-            elif event.key == pygame.K_UP:
+    now = pygame.time.get_ticks()
+    nearest = min((distance(v) for vid, v in vehicles.items() if vid != '1'), default=math.inf) if '1' in vehicles else math.inf
+    threshold = WARNING_RELEASE_DISTANCE if warning_active else WARNING_DISTANCE
+    new_warning = nearest <= threshold
+    if new_warning and not warning_active:
+        warning_started = now
+        last_beep = None
+    if not new_warning and warning_active and buzzer is not None:
+        buzzer.stop()
+    warning_active = new_warning
+    flash_on = None
 
-                vehicle_c = get_vehicle("C")
+    if warning_active:
+        if ((now - warning_started) // RED_FLASH_INTERVAL_MS) % 2 == 0:
+            flash_on = 'red'
 
-                if vehicle_c is not None:
+    elif nearest <= YELLOW_WARNING_DISTANCE:
+        if (now // YELLOW_FLASH_INTERVAL_MS) % 2 == 0:
+            flash_on = 'yellow'
+    if warning_active and buzzer is not None and (last_beep is None or now - last_beep >= 1000):
+        buzzer.play()
+        last_beep = now
 
-                    vehicle_c["distance"] -= 0.5
+        if flash_on == 'red':
+          screen.fill((255, 60, 60))
 
-                    if vehicle_c["distance"] < 0.5:
+        elif flash_on == 'yellow':
+          screen.fill((255, 220, 60))
 
-                        vehicle_c["distance"] = 0.5
-
-
-            # ↓ Vehicle Cを遠ざける
-            elif event.key == pygame.K_DOWN:
-
-                vehicle_c = get_vehicle("C")
-
-                if vehicle_c is not None:
-
-                    vehicle_c["distance"] += 0.5
-
-                    if vehicle_c["distance"] > MAX_DISTANCE:
-
-                        vehicle_c["distance"] = MAX_DISTANCE
-
-
-    # =====================================================
-    # 描画
-    # =====================================================
-
-    screen.fill(
-        BG
-    )
-
-    draw_grid()
-
+    else:
+         screen.fill(BG)
     draw_header()
-
-    draw_radar()
-
-    draw_vehicle_list()
-
-    draw_warning()
-
-
+    if '1' in vehicles:
+        draw_map(flash_on)
+    else:
+        draw_text('WAITING FOR OWN VEHICLE DATA', font_big, YELLOW, 20, 100)
+    if warning_active:
+        label = f'WARNING!  VEHICLE NEARBY: {nearest:.2f} m'
+        surface = font_big.render(label, True, WHITE)
+        rect = surface.get_rect(midtop=(WIDTH // 2, 10))
+        pygame.draw.rect(screen, (155, 20, 25), rect.inflate(20, 10), border_radius=5)
+        screen.blit(surface, rect)
+    if ser is None:
+        draw_text('DEMO MODE | T: near / N: far', font_small, YELLOW, 20, HEIGHT-20)
+    if buzzer is None:
+        draw_text('AUDIO UNAVAILABLE', font_small, YELLOW, WIDTH-180, HEIGHT-20)
     pygame.display.flip()
-
-
-    # =====================================================
-    # FPS制限
-    # =====================================================
-
     clock.tick(30)
 
-
-# =========================================================
-# 終了
-# =========================================================
-
-#ser.close()
-
+if ser is not None:
+    ser.close()
+if buzzer is not None:
+    buzzer.stop()
 pygame.quit()
