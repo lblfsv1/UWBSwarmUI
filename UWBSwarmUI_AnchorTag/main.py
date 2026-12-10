@@ -9,7 +9,7 @@ except ImportError:
     serial = None
 
 # CSV: ID,x,y,heading (meters, meters, clockwise degrees from +Y)
-SERIAL_PORT = 'COM10'  # Change to /dev/ttyUSB0 if needed
+SERIAL_PORT = '/dev/ttyserial0'  # Change to /dev/ttyUSB0 if needed
 BAUDRATE = 115200
 MAX_DISTANCE = 2.0
 MAP_RANGE = 2.0  # Maximum displayed distance from own vehicle: 2 m
