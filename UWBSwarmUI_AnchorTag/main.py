@@ -47,9 +47,9 @@ RADAR_RADIUS = int(min(LEFT_WIDTH, HEIGHT) * 0.36)
 
 # CSV coordinates are absolute positions in a shared world coordinate system.
 vehicles = {
-    '1': {'id': '0', 'x': 10.0, 'y': 5.0, 'heading': MY_HEADING},
-    '2': {'id': 'A', 'x': 11.0, 'y': 5.6, 'heading': 90.0},
-    #'3': {'id': 'B', 'x': 9.2, 'y': 6.2, 'heading': 200.0}
+    '1': {'id': '1', 'x': 10.0, 'y': 5.0, 'heading': MY_HEADING},
+    '2': {'id': '2', 'x': 11.0, 'y': 5.6, 'heading': 90.0},
+    #'3': {'id': '3', 'x': 9.2, 'y': 6.2, 'heading': 200.0}
 }
 
 # Existing forklift images are optional; missing images get a simple symbol.
