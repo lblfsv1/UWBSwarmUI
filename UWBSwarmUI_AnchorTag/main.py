@@ -89,7 +89,7 @@ def relative_xy(vehicle):
 def vehicle_frame_xy(vehicle):
     """World offset rotated into own heading frame (+Y is forward)."""
     dx, dy = relative_xy(vehicle)
-    theta = math.radians(0)
+    theta = math.radians(MY_HEADING)
     return (dx * math.cos(theta) - dy * math.sin(theta), dx * math.sin(theta) + dy * math.cos(theta))
 
 
