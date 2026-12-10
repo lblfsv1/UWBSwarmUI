@@ -87,8 +87,7 @@ def vehicle_frame_xy(vehicle):
     """World offset rotated into own heading frame (+Y is forward)."""
     dx, dy = relative_xy(vehicle)
     theta = math.radians(MY_HEADING)
-    return (dx * math.cos(theta) - dy * math.sin(theta),
-            dx * math.sin(theta) + dy * math.cos(theta))
+    return (dx * math.cos(theta) - dy * math.sin(theta), dx * math.sin(theta) + dy * math.cos(theta))
 
 
 def distance(vehicle):
@@ -138,7 +137,7 @@ def draw_radar():
         color = status_color(d)
         pygame.draw.circle(screen, color, (cx, cy), max(1, radius), 3)
         draw_text(f'{vid}  {d:.1f} m', font_mid, color, cx+radius-25, cy-18)
-    draw_forklift('0', RADAR_CENTER, MY_HEADING, 1.2)
+    draw_forklift('1', RADAR_CENTER, MY_HEADING, 1.2)
     draw_text('YOU', font_mid, WHITE, cx-17, cy+43)
 
 
