@@ -17,6 +17,9 @@ MY_HEADING = 0.0
 HEADING_STEP = 10.0  # Degrees per key press
 TEST_HEADING_OVERRIDE = False  # True after left/right key is pressed
 
+# Heading offset (Adjust this when you run the UI for the first time)
+HEADING_OFFSET = 141.62
+
 pygame.init()
 screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
 pygame.display.set_caption('UWB Fullscreen Position Map')
@@ -203,6 +206,7 @@ def update_csv(line):
         return
     try:
         x, y, heading = map(float, fields[1:])
+        heading = (heading - HEADING_OFFSET) % 360
         if not all(map(math.isfinite, (x, y, heading))):
             return
     except ValueError:
