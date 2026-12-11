@@ -1,3 +1,0 @@
-Token for the pushing from the RaspberryPi
-
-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
