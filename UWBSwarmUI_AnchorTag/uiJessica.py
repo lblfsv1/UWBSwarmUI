@@ -30,7 +30,7 @@ except ImportError:
  
 # CSV: ID,x,y,heading (meters, meters, clockwise degrees from +Y)
 
-SERIAL_PORT = 'COM3'  # Change to /dev/ttyUSB0 or /dev/serial0 if needed
+SERIAL_PORT = '/dev/serial0'  # Change to /dev/ttyUSB0 or /dev/serial0 if needed
 
 BAUDRATE = 115200
 
