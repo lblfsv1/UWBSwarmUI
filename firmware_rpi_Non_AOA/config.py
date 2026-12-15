@@ -11,9 +11,9 @@ CSV_FIELDS_COUNT = 5  # "MAC, x, y, theta, is_self"
 # ==========================================
 # RADAR, RANGE & TIMEOUT THRESHOLDS
 # ==========================================
-MAX_DISTANCE = 30.0        # Distances are in meters
-MAP_RANGE = 30.0
-RED_ZONE_M = 5.0
+MAX_DISTANCE = 20.0        # Distances are in meters
+MAP_RANGE = 20.0
+RED_ZONE_M = 0
 YELLOW_ZONE_M = 10.0
 VEHICLE_TIMEOUT = 5.0      # Drop inactive forklifts if no packet arrives in this time
 IMU_MAX_AGE = 2.0          # Max age of host IMU reading allowed during calibration (s)
@@ -22,7 +22,7 @@ IMU_MAX_AGE = 2.0          # Max age of host IMU reading allowed during calibrat
 # FILTERING & SMOOTHING PARAMETERS
 # ==========================================
 # Filter mode: 'kalman', 'ema', or 'none'
-FILTER_MODE = 'kalman'
+FILTER_MODE = 'none'
 
 # 4-State Constant-Velocity Kalman Filter (kalman_filter.py)
 KF_ACCEL_NOISE = 1.2       # Process noise standard deviation (m/s^2)
@@ -95,3 +95,10 @@ DEMO_VEHICLES = {
 # IMU Callibration
 # ==========================================
 REQUIRE_CALIBRATION = True  # Set True when connected to live ESP32 + IMU
+#CALIBRATION_PIN = 17
+#calibration_button = Button(
+#        CALIBRATION_PIN,
+#        pull_up=True,
+#        bounce_time=0.05
+#)
+#previous_button_state = False
